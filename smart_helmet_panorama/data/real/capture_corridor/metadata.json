@@ -1,0 +1,8 @@
+{
+  "capture_id": "capture_corridor",
+  "dataset_type": "REAL",
+  "scene": "corridor",
+  "image_width": 1024,
+  "image_height": 576,
+  "note": "C1 is the upward camera. Ring frames are stored landscape with world-up toward image right."
+}

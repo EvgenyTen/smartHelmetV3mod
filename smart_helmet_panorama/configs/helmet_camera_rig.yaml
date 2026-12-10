@@ -1,0 +1,121 @@
+dataset_type: REAL
+description: Arducam B0444 poses from Scheme_Helmet_8_Cameras.pdf and line-fitted
+  distortion
+camera_model: opencv_fisheye_kannala_brandt
+zenith_camera: C1
+coordinate_system: 'right-handed: x right, y up, z forward; positive pitch points
+  upward'
+image_width: 1024
+image_height: 576
+intrinsics:
+  fx: 360.0987976504054
+  fy: 360.0987976504054
+  cx: 511.5
+  cy: 287.5
+distortion_model: fisheye
+distortion:
+  k1: 0.1
+  k2: 0.0
+  k3: 0.0
+  k4: 0.0
+hfov_long_axis_deg: 141.4
+vfov_short_axis_deg: 86.68720399097268
+side_ring_pairs:
+- - C2
+  - C3
+- - C3
+  - C4
+- - C4
+  - C5
+- - C5
+  - C6
+- - C6
+  - C7
+- - C7
+  - C8
+- - C8
+  - C2
+zenith_pairs:
+- - C1
+  - C2
+- - C1
+  - C3
+- - C1
+  - C4
+- - C1
+  - C5
+- - C1
+  - C6
+- - C1
+  - C7
+- - C1
+  - C8
+cameras:
+  C2:
+    yaw: 0.0
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - 0.0
+    - 0.0
+    - 0.058
+  C3:
+    yaw: 51.42857142857143
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - 0.0453
+    - 0.0
+    - 0.0362
+  C4:
+    yaw: 102.85714285714286
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - 0.0565
+    - 0.0
+    - -0.0129
+  C5:
+    yaw: 154.28571428571428
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - 0.0252
+    - 0.0
+    - -0.0523
+  C6:
+    yaw: 205.71428571428572
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - -0.0252
+    - 0.0
+    - -0.0523
+  C7:
+    yaw: 257.14285714285717
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - -0.0565
+    - 0.0
+    - -0.0129
+  C8:
+    yaw: 308.57142857142856
+    pitch: 0.0
+    roll: 90.0
+    center:
+    - -0.0453
+    - 0.0
+    - 0.0362
+  C1:
+    yaw: 0.0
+    pitch: 90.0
+    roll: 0.0
+    center:
+    - 0.0
+    - 0.058
+    - 0.0
+notes:
+- Undistort LUTs are identity. The fisheye model is inside the spherical maps.
+- Ring frames are landscape 1024x576 with roll 90 so image-right is world-up.
+- C1 is the upward camera in these captures.
