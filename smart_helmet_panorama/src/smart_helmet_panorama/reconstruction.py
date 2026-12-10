@@ -45,6 +45,44 @@ def _load_residual(checkpoint: Path, device: torch.device):
     model.load_state_dict(state["model"]); model.to(device).eval(); _RESIDUAL_CACHE[key]=(model,cfg); return _RESIDUAL_CACHE[key]
 
 
+def _orient_to_map(image: np.ndarray, map_shape: tuple[int, int]) -> np.ndarray:
+    """Turn an upright portrait frame into the landscape orientation of the maps.
+
+    Ring cameras are saved 1080x1920 with the ceiling at the top. The maps are
+    landscape and treat image-right as world-up, which is a 90 degree clockwise turn.
+    """
+    height, width = image.shape[:2]
+    map_height, map_width = map_shape
+    image_aspect = width / max(height, 1)
+    map_aspect = map_width / max(map_height, 1)
+    if abs(image_aspect - map_aspect) <= 0.02:
+        return image
+    if abs(image_aspect - (1.0 / map_aspect)) <= 0.02:
+        return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    raise ValueError(
+        f"Image size {width}x{height} cannot be aligned with map size {map_width}x{map_height}"
+    )
+
+
+def _scale_lut(x_map: np.ndarray, y_map: np.ndarray, image_shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Resize a LUT when the capture is the same aspect ratio at another resolution."""
+    image_height, image_width = image_shape
+    map_height, map_width = x_map.shape
+    if (map_height, map_width) == (image_height, image_width):
+        return x_map, y_map
+    image_aspect = image_width / max(image_height, 1)
+    map_aspect = map_width / max(map_height, 1)
+    if abs(image_aspect - map_aspect) > 0.02:
+        raise ValueError(
+            f"Undistortion LUT size {map_width}x{map_height} does not match image {image_width}x{image_height}"
+        )
+    scaled_x = cv2.resize(x_map, (image_width, image_height), interpolation=cv2.INTER_LINEAR)
+    scaled_y = cv2.resize(y_map, (image_width, image_height), interpolation=cv2.INTER_LINEAR)
+    scaled_x = scaled_x * ((image_width - 1) / max(map_width - 1, 1))
+    scaled_y = scaled_y * ((image_height - 1) / max(map_height - 1, 1))
+    return scaled_x.astype(np.float32), scaled_y.astype(np.float32)
+
+
 def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
                 reference: np.ndarray | None = None) -> ReconstructionResult:
     if mode not in MODES: raise ValueError(f"Unsupported mode {mode}; choose from {sorted(MODES)}")
@@ -57,7 +95,8 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
         lut_path = maps_dir / f"{camera}_undistort.npz"
         if lut_path.exists():
             x_map, y_map = load_lut(lut_path)
-            if x_map.shape != images[camera].shape[:2]: raise ValueError(f"Undistortion LUT size mismatch for {camera}")
+            images[camera] = _orient_to_map(images[camera], x_map.shape)
+            x_map, y_map = _scale_lut(x_map, y_map, images[camera].shape[:2])
             images[camera] = cv2.remap(images[camera], x_map, y_map, cv2.INTER_LINEAR)
     timing["undistortion_time_ms"] = (perf_counter() - started) * 1000
     started = perf_counter()
@@ -75,7 +114,13 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
     device = resolve_device(config.get("device", "auto")); residual = _load_residual(Path(config.get("residual_checkpoint", "artifacts/checkpoints/best_model.pt")), device) if mode == "proposed" else None
     pair_list = list(SIDE_PAIRS)
     camera_config = config.get("camera_config")
-    if camera_config and Path(camera_config).exists(): pair_list = overlapping_pairs(load_yaml(camera_config).get("zenith_pairs"))
+    if camera_config and Path(camera_config).exists():
+        camera_cfg = load_yaml(camera_config)
+        pair_list = overlapping_pairs(
+            camera_cfg.get("zenith_pairs"),
+            camera_cfg.get("side_ring_pairs"),
+            camera_cfg.get("zenith_camera", "C8"),
+        )
     for camera_a, camera_b in pair_list:
         pair_overlap = overlap_mask(masks[camera_a], masks[camera_b]); roi = overlap_roi(pair_overlap)
         if roi is None:

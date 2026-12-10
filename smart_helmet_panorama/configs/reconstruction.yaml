@@ -1,8 +1,8 @@
 panorama:
   width: 1400
   height: 700
-camera_config: configs/synthetic_camera_rig.yaml
-maps_dir: artifacts/maps
+camera_config: configs/helmet_camera_rig.yaml
+maps_dir: artifacts/real_maps
 residual_checkpoint: artifacts/checkpoints/best_model.pt
 residual_threshold_px: 5.0
 minimum_matches: 8

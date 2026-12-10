@@ -85,7 +85,10 @@ def validate_capture(path: str | Path, require_matching_dimensions: bool = True)
         if image is None:
             raise DatasetValidationError(f"Unreadable image for {camera_id}: {image_path}")
         dimensions.add(image.shape[:2])
-    if require_matching_dimensions and len(dimensions) != 1:
+    # Ring cameras are often saved upright (1080x1920) while the zenith camera
+    # stays landscape (1920x1080). That is the same sensor, rotated.
+    sensor_sizes = {tuple(sorted(shape)) for shape in dimensions}
+    if require_matching_dimensions and len(sensor_sizes) != 1:
         raise DatasetValidationError(f"Image dimensions do not match in capture {path.name}: {sorted(dimensions)}")
     metadata_path = path / "metadata.json"
     metadata = {}
@@ -100,12 +103,25 @@ def validate_capture(path: str | Path, require_matching_dimensions: bool = True)
     return Capture(path.name, path.parent.name, path, files, metadata)
 
 
+def _is_capture_dir(path: Path) -> bool:
+    """True when a folder holds all eight C1-C8 images, whatever its name is."""
+    if not path.is_dir():
+        return False
+    stems = {
+        item.stem.upper()
+        for item in path.iterdir()
+        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS
+    }
+    return set(CAMERA_IDS).issubset(stems)
+
+
 def discover_captures(root: str | Path) -> list[Capture]:
     root = Path(root)
     if not root.exists():
         return []
     captures, errors = [], []
-    candidates = [root] if root.is_dir() and root.name.lower().startswith("capture_") else []
+    # A selected capture is valid even when the folder is not named capture_*.
+    candidates = [root] if _is_capture_dir(root) else []
     candidates.extend(p for p in root.rglob("capture_*") if p.is_dir())
     for path in sorted(set(candidates)):
         try:
@@ -143,14 +159,24 @@ def split_captures(captures: Iterable[Capture], seed: int = 42,
     return pd.DataFrame(rows, columns=["capture_id", "category", "split", "path", "seed"]).sort_values("capture_id").reset_index(drop=True)
 
 
-def overlapping_pairs(zenith_pairs: Iterable[Iterable[str]] | None = None) -> list[tuple[str, str]]:
-    pairs = list(SIDE_PAIRS)
+def overlapping_pairs(zenith_pairs: Iterable[Iterable[str]] | None = None,
+                      side_pairs: Iterable[Iterable[str]] | None = None,
+                      zenith_camera: str = "C8") -> list[tuple[str, str]]:
+    """Ring pairs plus configured pairs that include the upward camera.
+
+    The historical rig calls the upward camera C8. A measured rig may name it
+    differently and may list the ring explicitly.
+    """
+    if side_pairs:
+        pairs = [tuple(pair) for pair in side_pairs]
+    else:
+        pairs = list(SIDE_PAIRS)
     for raw_pair in zenith_pairs or []:
         pair = tuple(raw_pair)
         if len(pair) != 2 or pair[0] not in CAMERA_IDS or pair[1] not in CAMERA_IDS:
             raise ValueError(f"Invalid configured overlap pair: {raw_pair}")
-        if "C8" not in pair:
-            raise ValueError(f"Additional overlap pair must include C8: {raw_pair}")
+        if zenith_camera not in pair:
+            raise ValueError(f"Additional overlap pair must include {zenith_camera}: {raw_pair}")
         if pair not in pairs and pair[::-1] not in pairs:
             pairs.append(pair)
     return pairs
