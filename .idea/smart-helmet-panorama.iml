@@ -5,7 +5,7 @@
       <sourceFolder url="file://$MODULE_DIR$/smart_helmet_panorama/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/smart_helmet_panorama/.venv" />
     </content>
-    <orderEntry type="jdk" jdkName="Python 3.12 (smart_helmet_panoram)" jdkType="Python SDK" />
+    <orderEntry type="jdk" jdkName="~\AppData\Local\Programs\Python\Python312\python.exe" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
   </component>
 </module>

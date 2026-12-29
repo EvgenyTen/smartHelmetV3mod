@@ -11,6 +11,7 @@ import torch
 
 from .ai_matching import AvailableAIMatcher
 from .blending import feather_blend, multiband_blend, seam_feather_blend
+from .calibrated_stitch import orient_to_calibration, stitch_calibrated, stitch_from_warped, warp_calibrated_maps
 from .classical_matching import ClassicalMatcher, draw_matches
 from .config import resolve_device, load_yaml
 from .dataset import CAMERA_IDS, SIDE_PAIRS, overlapping_pairs, validate_capture, write_image
@@ -83,6 +84,37 @@ def _scale_lut(x_map: np.ndarray, y_map: np.ndarray, image_shape: tuple[int, int
     return scaled_x.astype(np.float32), scaled_y.astype(np.float32)
 
 
+def highlight_ai_difference(proposed: np.ndarray, mapping: np.ndarray, threshold: int = 8) -> np.ndarray:
+    """Mark pixels where the CNN panorama differs from mapping."""
+    diff = np.abs(mapping.astype(np.int16) - proposed.astype(np.int16)).max(axis=2)
+    changed = (diff > threshold).astype(np.uint8) * 255
+    changed = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    overlay = proposed.copy()
+    active = changed > 0
+    tint = overlay.astype(np.float32)
+    tint[active] = tint[active] * 0.45 + np.array([0, 220, 255], np.float32) * 0.55
+    overlay = np.clip(tint, 0, 255).astype(np.uint8)
+    contours, _ = cv2.findContours(changed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(overlay, contours, -1, (0, 255, 255), max(2, proposed.shape[1] // 1440))
+    return overlay
+
+
+def highlight_ai_application(panorama: np.ndarray, applied: np.ndarray, magnitude: np.ndarray) -> np.ndarray:
+    """Outline CNN overlap regions and tint the stronger local corrections."""
+    applied = orient_to_calibration(applied)
+    magnitude = orient_to_calibration(magnitude)
+    overlay = panorama.copy()
+    if not np.any(applied):
+        return overlay
+    strong = magnitude >= max(0.15, float(np.percentile(magnitude[applied > 0], 70)))
+    tint = overlay.astype(np.float32)
+    tint[strong] = tint[strong] * 0.55 + np.array([0, 220, 255], np.float32) * 0.45
+    overlay = np.clip(tint, 0, 255).astype(np.uint8)
+    contours, _ = cv2.findContours(applied, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(overlay, contours, -1, (0, 255, 255), max(2, panorama.shape[1] // 960))
+    return overlay
+
+
 def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
                 reference: np.ndarray | None = None) -> ReconstructionResult:
     if mode not in MODES: raise ValueError(f"Unsupported mode {mode}; choose from {sorted(MODES)}")
@@ -90,6 +122,7 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
     timing = {key: 0.0 for key in ["image_loading_time_ms", "undistortion_time_ms", "spherical_remapping_time_ms", "matching_time_ms", "ai_correction_time_ms", "local_warping_time_ms", "photometric_correction_time_ms", "seam_optimisation_time_ms", "blending_time_ms"]}
     total_start = perf_counter(); started = perf_counter(); images = capture.load_images(); timing["image_loading_time_ms"] = (perf_counter() - started) * 1000
     maps_dir = Path(config["maps_dir"]); warped, masks = {}, {}
+    calibrated = config.get("stitch_pipeline") == "calibrated"
     started = perf_counter()
     for camera in CAMERA_IDS:
         lut_path = maps_dir / f"{camera}_undistort.npz"
@@ -100,12 +133,19 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
             images[camera] = cv2.remap(images[camera], x_map, y_map, cv2.INTER_LINEAR)
     timing["undistortion_time_ms"] = (perf_counter() - started) * 1000
     started = perf_counter()
-    for camera in CAMERA_IDS:
-        map_path = maps_dir / f"{camera}_map.npz"
-        if not map_path.exists(): raise FileNotFoundError(f"Missing pre-calculated spherical map: {map_path}")
-        warped[camera], masks[camera] = splat_to_panorama(images[camera], load_camera_map(map_path), pano_size)
+    if calibrated:
+        warped, masks = warp_calibrated_maps(
+            images, maps_dir, pano_size, int(config.get("fisheye_border_px", 24))
+        )
+    else:
+        for camera in CAMERA_IDS:
+            map_path = maps_dir / f"{camera}_map.npz"
+            if not map_path.exists(): raise FileNotFoundError(f"Missing pre-calculated spherical map: {map_path}")
+            warped[camera], masks[camera] = splat_to_panorama(images[camera], load_camera_map(map_path), pano_size)
     timing["spherical_remapping_time_ms"] = (perf_counter() - started) * 1000
     matcher = ClassicalMatcher("orb"); pair_metrics = []; diagnostics: dict[str, np.ndarray] = {}
+    ai_applied = np.zeros((pano_size[1], pano_size[0]), np.uint8)
+    ai_magnitude = np.zeros((pano_size[1], pano_size[0]), np.float32)
     ai_matcher = None
     if mode == "pretrained_ai":
         cache_key=str(resolve_device(config.get("device", "auto")))
@@ -151,7 +191,7 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
         if mode != "mapping":
             timing["matching_time_ms"] += (perf_counter() - started) * 1000
         activated = bool(mode == "proposed" and residual is not None and residual_px is not None and residual_px > config["residual_threshold_px"])
-        if mode in {"orb", "pretrained_ai"} and match.get("transform") is not None and camera_b != "C1":
+        if (not calibrated) and mode in {"orb", "pretrained_ai"} and match.get("transform") is not None and camera_b != "C1":
             warped[camera_b] = apply_local_homography(warped[camera_b], pair_overlap, match["transform"])
         if activated:
             model, train_cfg = residual; started = perf_counter()
@@ -166,6 +206,9 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
             if camera_b != "C1":
                 warp_started = perf_counter()
                 before_local = warped[camera_b].copy(); warped[camera_b], full_field = apply_local_displacement(warped[camera_b], pair_overlap, field, size, config.get("local_warp_strength", 1.0), config.get("maximum_correction_magnitude_px"))
+                magnitude = np.linalg.norm(full_field, axis=2)
+                ai_applied[magnitude > 1e-3] = 255
+                ai_magnitude = np.maximum(ai_magnitude, magnitude)
                 diagnostics.setdefault("residual_alignment_field", visualise_field(before_local, full_field))
                 diagnostics.setdefault("parallax_before_after", np.hstack([before_local, warped[camera_b]]))
                 timing["local_warping_time_ms"] += (perf_counter() - warp_started) * 1000
@@ -176,7 +219,43 @@ def reconstruct(capture_path: str | Path, config: dict, mode: str = "proposed",
                              "status": unavailable or ("insufficient_matches" if mode != "mapping" and len(match["points_a"]) < config.get("minimum_matches", 8) else "completed")})
     panorama = np.zeros((pano_size[1], pano_size[0], 3), np.uint8); panorama_mask = np.zeros(panorama.shape[:2], np.uint8)
     seam_errors = []
+    if calibrated:
+        photo_started = perf_counter()
+        adaptive = bool(config.get("adaptive_seam", True))
+        restore_columns = bool(config.get("restore_columns", True))
+        feather_width_px = int(config.get("seam_width_px", 56))
+        if mode == "proposed":
+            panorama, _, _ = stitch_from_warped(
+                warped, masks, adaptive, restore_columns, feather_width_px
+            )
+        else:
+            panorama, _, _, _, _ = stitch_calibrated(
+                images,
+                maps_dir,
+                pano_size,
+                adaptive_seam=adaptive,
+                restore_columns=restore_columns,
+                border_px=int(config.get("fisheye_border_px", 24)),
+                feather_width_px=feather_width_px,
+            )
+        timing["photometric_correction_time_ms"] = (perf_counter() - photo_started) * 1000
+        timing["seam_optimisation_time_ms"] = timing["photometric_correction_time_ms"]
+        timing["blending_time_ms"] = timing["photometric_correction_time_ms"]
+        if mode == "proposed" and ai_applied.any():
+            mapping_path = Path(config.get("artifact_root", "artifacts")) / "figures" / "panorama_mapping.png"
+            mapping_image = cv2.imdecode(np.fromfile(mapping_path, dtype=np.uint8), cv2.IMREAD_COLOR) if mapping_path.exists() else None
+            if mapping_image is not None and mapping_image.shape == panorama.shape:
+                diagnostics["ai_application"] = highlight_ai_difference(panorama, mapping_image)
+            else:
+                diagnostics["ai_application"] = highlight_ai_application(panorama, ai_applied, ai_magnitude)
+        for camera_a, camera_b in pair_list:
+            pair_overlap = overlap_mask(masks[camera_a], masks[camera_b])
+            difference = overlap_difference(warped[camera_a], warped[camera_b], pair_overlap)
+            if difference is not None:
+                seam_errors.append({"before": difference, "after": difference})
     for camera in CAMERA_IDS:
+        if calibrated:
+            break
         current, current_mask = warped[camera], masks[camera]
         if not panorama_mask.any(): panorama, panorama_mask = current.copy(), current_mask.copy(); continue
         overlap = overlap_mask(panorama_mask, current_mask)

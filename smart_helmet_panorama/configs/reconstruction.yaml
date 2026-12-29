@@ -1,8 +1,11 @@
 panorama:
-  width: 1400
-  height: 700
-camera_config: configs/helmet_camera_rig.yaml
-maps_dir: artifacts/real_maps
+  width: 4320
+  height: 2160
+camera_config: configs/helmet_camera_rig_calib.yaml
+maps_dir: artifacts/real_maps_calib
+stitch_pipeline: calibrated
+restore_columns: true
+fisheye_border_px: 24
 residual_checkpoint: artifacts/checkpoints/best_model.pt
 residual_threshold_px: 5.0
 minimum_matches: 8
@@ -21,4 +24,4 @@ blend: feather
 multiband_levels: 1
 maximum_correction_magnitude_px: 2.0
 local_warp_strength: 0.2
-seam_width_px: 21
+seam_width_px: 56
